@@ -3,7 +3,7 @@ name: Build Redmi AX6000 (padavanonly 6.6)
 on:
   # 1. 支持在网页端随时手动点击运行
   workflow_dispatch:
-  # 2. 定时自动编译：每周日凌晨 4:00 (北京时间，对应 UTC 20:00) 自动同步最新内核补丁并编译
+  # 2. 定时自动编译：每周日凌晨 4:00 (北京时间，对应 UTC 20:00) 自动同步仓库最新更新并编译
   schedule:
     - cron: '0 20 * * 0'
 
@@ -46,21 +46,6 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
-      - name: Auto-update Linux 6.6 patch version
-        working-directory: ./openwrt
-        run: |
-          cp include/kernel-6.6 include/kernel-6.6.bak
-          LATEST_VER=$(curl -s https://kernel.org | grep -oE 'linux-6\.6\.[0-9]+\.tar\.xz' | sort -V | tail -n1 | grep -oE '6\.6\.[0-9]+')
-          if [ -n "$LATEST_VER" ]; then
-            PATCH_NUM=$(echo $LATEST_VER | cut -d. -f3)
-            SHA256=$(curl -s https://kernel.org | grep "linux-${LATEST_VER}.tar.xz" | awk '{print $1}')
-            echo "Found latest Linux 6.6 version: $LATEST_VER (SHA256: $SHA256)"
-            sed -i "s/^LINUX_VERSION-6.6 =.*/LINUX_VERSION-6.6 = .${PATCH_NUM}/" include/kernel-6.6
-            sed -i "s/^LINUX_KERNEL_HASH-6.6.*/LINUX_KERNEL_HASH-${LATEST_VER} = ${SHA256}/" include/kernel-6.6
-          else
-            echo "Failed to fetch latest kernel version, keeping repo default."
-          fi
 
       - name: Load default & custom config
         working-directory: ./openwrt
@@ -109,5 +94,5 @@ jobs:
             - **源码分支**: `padavanonly/immortalwrt-mt798x-6.6` (`openwrt-24.10-6.6`)
             - **Linux 内核版本**: `${{ steps.organize.outputs.KERNEL_VER }}`
             - **适用分区**: 110M/112M/114M 大分区不死 U-Boot 布局 (`ubootlayout`)
-            - **默认管理地址**: `192.168.6.1` (首次刷入后请按需修改，用户名 `root`，无密码)
+            - **默认管理地址**: `192.168.6.1` (用户名 `root`，无密码)
             - **升级方式**: 网页后台上传 `sysupgrade.bin`（同分支升级可勾选保留配置）
