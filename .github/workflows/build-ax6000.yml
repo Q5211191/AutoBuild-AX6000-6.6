@@ -1,0 +1,113 @@
+name: Build Redmi AX6000 (padavanonly 6.6)
+
+on:
+  # 1. 支持在网页端随时手动点击运行
+  workflow_dispatch:
+  # 2. 定时自动编译：每周日凌晨 4:00 (北京时间，对应 UTC 20:00) 自动同步最新内核补丁并编译
+  schedule:
+    - cron: '0 20 * * 0'
+
+env:
+  REPO_URL: https://github.com/padavanonly/immortalwrt-mt798x-6.6.git
+  REPO_BRANCH: openwrt-24.10-6.6
+  DEVICE_NAME: redmi-ax6000
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout my repo
+        uses: actions/checkout@v4
+
+      - name: Initialization environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
+            git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz \
+            mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+            python3-distutils qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
+            unzip vim wget xmlto xxd zlib1g-dev
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+
+      - name: Clone padavanonly 6.6 source code
+        run: |
+          git clone --depth=1 -b $REPO_BRANCH $REPO_URL openwrt
+          ln -sf $(pwd)/openwrt $GITHUB_WORKSPACE/openwrt
+
+      - name: Update & Install feeds
+        working-directory: ./openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Auto-update Linux 6.6 patch version
+        working-directory: ./openwrt
+        run: |
+          cp include/kernel-6.6 include/kernel-6.6.bak
+          LATEST_VER=$(curl -s https://kernel.org | grep -oE 'linux-6\.6\.[0-9]+\.tar\.xz' | sort -V | tail -n1 | grep -oE '6\.6\.[0-9]+')
+          if [ -n "$LATEST_VER" ]; then
+            PATCH_NUM=$(echo $LATEST_VER | cut -d. -f3)
+            SHA256=$(curl -s https://kernel.org | grep "linux-${LATEST_VER}.tar.xz" | awk '{print $1}')
+            echo "Found latest Linux 6.6 version: $LATEST_VER (SHA256: $SHA256)"
+            sed -i "s/^LINUX_VERSION-6.6 =.*/LINUX_VERSION-6.6 = .${PATCH_NUM}/" include/kernel-6.6
+            sed -i "s/^LINUX_KERNEL_HASH-6.6.*/LINUX_KERNEL_HASH-${LATEST_VER} = ${SHA256}/" include/kernel-6.6
+          else
+            echo "Failed to fetch latest kernel version, keeping repo default."
+          fi
+
+      - name: Load default & custom config
+        working-directory: ./openwrt
+        run: |
+          # 加载 237 仓库内置的 AX6000 闭源默认配置
+          cp -f defconfig/mt7986-ax6000.config .config
+          # 追加你自定义的插件配置（如果文件存在）
+          if [ -f "$GITHUB_WORKSPACE/custom.config" ]; then
+            cat $GITHUB_WORKSPACE/custom.config >> .config
+          fi
+          # 展开并检查依赖
+          make defconfig
+
+      - name: Download packages
+        working-directory: ./openwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile the firmware
+        working-directory: ./openwrt
+        run: |
+          echo -e "$(nproc) thread compile"
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Organize files
+        id: organize
+        working-directory: ./openwrt
+        run: |
+          mkdir -p $GITHUB_WORKSPACE/release
+          cp -f bin/targets/mediatek/filogic/*xiaomi_redmi-router-ax6000*sysupgrade.bin $GITHUB_WORKSPACE/release/
+          KERNEL_VER=$(grep "LINUX_VERSION-6.6" include/kernel-6.6 | awk -F'.' '{print "6.6."$NF}')
+          echo "KERNEL_VER=${KERNEL_VER}" >> $GITHUB_OUTPUT
+          echo "DATE=$(date +'%Y.%m.%d')" >> $GITHUB_OUTPUT
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        if: success()
+        with:
+          name: Redmi-AX6000-Kernel-${{ steps.organize.outputs.KERNEL_VER }}-${{ steps.organize.outputs.DATE }}
+          tag_name: v${{ steps.organize.outputs.DATE }}
+          files: release/*
+          body: |
+            ### 固件信息
+            - **源码分支**: `padavanonly/immortalwrt-mt798x-6.6` (`openwrt-24.10-6.6`)
+            - **Linux 内核版本**: `${{ steps.organize.outputs.KERNEL_VER }}`
+            - **适用分区**: 110M/112M/114M 大分区不死 U-Boot 布局 (`ubootlayout`)
+            - **默认管理地址**: `192.168.6.1` (首次刷入后请按需修改，用户名 `root`，无密码)
+            - **升级方式**: 网页后台上传 `sysupgrade.bin`（同分支升级可勾选保留配置）
